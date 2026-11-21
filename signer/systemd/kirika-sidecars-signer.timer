@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Kirika sidecar signer run
+
+[Timer]
+# extract-tor runs at 04:17 UTC; give it time to finish.
+OnCalendar=*-*-* 07:00:00 Europe/Berlin
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

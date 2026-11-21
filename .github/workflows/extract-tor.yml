@@ -1,0 +1,54 @@
+# Fetch the Tor Expert Bundle, verify Tor's OpenPGP signatures and upload
+# the files Kirika ships as an Actions artifact (`tor-pending-<version>`).
+#
+# No signing key, notarization credential or netcup access lives here: the
+# netcup signer pulls this artifact, re-verifies everything against
+# dist.torproject.org itself, re-signs / notarizes the macOS binaries and
+# publishes the release. See docs/pipeline.md.
+name: extract-tor
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Expert Bundle version (empty = newest release with macOS + Windows bundles)"
+        required: false
+        default: ""
+  schedule:
+    # Daily; the signer timer on netcup runs at 07:00 Europe/Berlin.
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+  actions: read # ask whether an artifact for the version already exists
+
+concurrency:
+  group: extract-tor
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch and verify the Expert Bundle
+        id: extract
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          SKIP: ${{ github.event_name == 'schedule' && '--skip-if-done' || '' }}
+        run: python3 -I signer/extract.py --out out --work "$RUNNER_TEMP/work" --version "$VERSION" $SKIP
+
+      - name: Upload pending artifact
+        if: steps.extract.outputs.skip == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.extract.outputs.artifact }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 6
