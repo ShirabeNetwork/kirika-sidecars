@@ -1,3 +1,4 @@
+# Copyright (c) 2026 ShirabeNetwork. All rights reserved. See LICENSE.
 # Fetch the Tor Expert Bundle, verify Tor's OpenPGP signatures and upload
 # the files Kirika ships as an Actions artifact (`tor-pending-<version>`).
 #

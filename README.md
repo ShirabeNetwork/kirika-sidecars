@@ -30,7 +30,7 @@ GitHub Actions（extract-tor.yml，无任何签名凭据）
 签名主机（非 root 账户 kirika-sign，systemd 定时器）
   └─ 取产物 → 自己重新从 dist.torproject.org 下载并验 OpenPGP，产物字节必须与之相同
      → rcodesign 用 Developer ID 重签 macOS 三个文件 → 公证（Apple notary，须 Accepted）
-     → 生成清单 → Ed25519 签清单 → 发布 release
+     → 生成清单 → 用签名主机上的 Ed25519 私钥签清单（全自动）→ 发布 release
 ```
 
 - [`docs/pipeline.md`](docs/pipeline.md)：流程细节、Tor 签名密钥的来源与核对方法、清单格式、安全考虑。
@@ -53,6 +53,18 @@ spctl --assess --type install -vv macos-aarch64-tor   # source=Notarized Develop
 
 重签只替换 Mach-O 的代码签名（签名区与 `__LINKEDIT` 大小），代码段不变。
 
+## 清单签名公钥
+
+Ed25519，hex：`babbd6195054e6b7e0a57918061bcab9b56369479917c5d8eb50061f54374c40`（PEM：`MCowBQYDK2VwAyEAurvWGVBU5rfgpXkYBhvKubVjaUeZF8XY61AGH1Q3TEA=`）。私钥在签名主机上生成、只在那里（`kirika-sign` 的 secrets 目录，0600），Kirika 内置这把公钥，只接受它签的清单。核对：
+
+```sh
+printf '%s' MCowBQYDK2VwAyEAurvWGVBU5rfgpXkYBhvKubVjaUeZF8XY61AGH1Q3TEA= | base64 -d > pub.der
+openssl pkey -pubin -inform DER -in pub.der -out pub.pem
+openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in manifest -sigfile manifest.sig
+```
+
 ## 许可证
 
-本仓库自己的脚本与文档的许可证尚未选定（待仓库所有者决定）。发布的二进制保留各自的许可证：tor（BSD-3-Clause，Expert Bundle 的构建以 GPLv3 发布，见 [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)）、libevent、OpenSSL、zlib、lyrebird 及其依赖，原文在 [`LICENSES/tor-expert-bundle/`](LICENSES/tor-expert-bundle/)（取自 Expert Bundle 的 `docs/`，macOS 与 Windows 的 lyrebird 依赖不同，分开存放）。本项目与 Tor Project 无隶属关系。
+**本仓库自己的脚本、工作流、systemd unit 与文档：Copyright (c) 2026 ShirabeNetwork. All rights reserved.** 公开只为让人能审计发布物是怎么来的；不授权复制、修改、再分发或以其他方式复用（见 [`LICENSE`](LICENSE)）。
+
+发布的第三方二进制保留各自的许可证：tor（BSD-3-Clause，Expert Bundle 的构建以 GPLv3 发布，见 [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)，每个 release 附对应源码包）、libevent、OpenSSL、zlib、lyrebird 及其依赖，原文在 [`LICENSES/tor-expert-bundle/`](LICENSES/tor-expert-bundle/)（取自 Expert Bundle 的 `docs/`，macOS 与 Windows 的 lyrebird 依赖不同，分开存放）。`LICENSES/` 下的文本不受上面的 All rights reserved 约束。本项目与 Tor Project 无隶属关系。

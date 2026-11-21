@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 ShirabeNetwork. All rights reserved. See LICENSE.
 """Kirika sidecar signer (runs on the signing host as the unprivileged
 account `kirika-sign`; see docs/deploy.md).
 
@@ -13,9 +14,10 @@ dist.torproject.org and verify Tor's OpenPGP signatures *here* (the artifact
 only says which version; its bytes must equal what we verified), re-sign the
 macOS tor / libevent / lyrebird with the Developer ID (hardened runtime) via
 rcodesign, notarize them, write the Kirika sidecar manifest, sign the manifest
-(only when a manifest key is configured) and publish everything as a GitHub
-release. Without a manifest key the run stops at an unsigned draft in the
-work directory and publishes nothing.
+with the signing host's Ed25519 key (`secrets/manifest-ed25519.key`, or
+KIRIKA_MANIFEST_KEY) and publish everything as a GitHub release. Without a
+manifest key the run stops at an unsigned draft in the work directory and
+publishes nothing.
 
 Secrets are only ever passed to tools as *paths* (rcodesign, openssl) or, for
 the GitHub token, read into memory and sent as an Authorization header to
@@ -76,8 +78,20 @@ class Config:
         self.devid_key = secrets / "devid.key"
         self.devid_cer = secrets / "devid.cer"
         self.notary_key = secrets / "notary-api-key.json"
+        # The manifest signing key lives next to the other secrets
+        # (secrets/manifest-ed25519.key, Ed25519 PEM, generated on the
+        # signing host and never copied off it): fully automatic signing.
+        # KIRIKA_MANIFEST_KEY / --manifest-key override the path; an empty
+        # KIRIKA_MANIFEST_KEY with no default file means "no key" (drafts
+        # stay unsigned; `publish --signature` signs elsewhere).
+        default_key = secrets / "manifest-ed25519.key"
         mk = a.manifest_key if getattr(a, "manifest_key", None) else env("KIRIKA_MANIFEST_KEY", "")
-        self.manifest_key = Path(mk) if mk else None
+        if mk:
+            self.manifest_key = Path(mk)
+        elif default_key.is_file():
+            self.manifest_key = default_key
+        else:
+            self.manifest_key = None
         self.manifest_pub = (env("KIRIKA_MANIFEST_PUBKEY", "") or "").strip().lower() or None
         days = env("KIRIKA_MANIFEST_EXPIRES_DAYS", "")
         self.expires_days = int(days) if days else None

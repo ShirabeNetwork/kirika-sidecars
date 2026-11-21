@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 ShirabeNetwork. All rights reserved. See LICENSE.
 """CI step: fetch a Tor Expert Bundle release, verify Tor's OpenPGP
 signatures, pull out the files Kirika ships and describe them for the
 signer (`pending.txt`). Holds no signing or netcup credential: the only

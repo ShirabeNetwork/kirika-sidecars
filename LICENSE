@@ -1,0 +1,11 @@
+Copyright (c) 2026 ShirabeNetwork. All rights reserved.
+
+The scripts, workflows, systemd units and documentation in this repository
+are published for transparency (anyone may read them to audit how the
+released files were made). No licence is granted to copy, modify,
+redistribute or otherwise reuse them.
+
+This does not apply to third-party software: the Tor Expert Bundle files
+published in this repository's releases (tor, libevent, lyrebird, geoip
+data and their dependencies) and the texts under LICENSES/ keep their own
+licences, reproduced in LICENSES/ and in each release.

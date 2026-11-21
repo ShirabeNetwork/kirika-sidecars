@@ -5,7 +5,7 @@
 | 位置 | 做什么 | 持有的凭据 |
 |---|---|---|
 | GitHub Actions `extract-tor.yml` | 找版本、下载 Expert Bundle、验 Tor 的 OpenPGP 签名、取出要发的文件、上传产物 `tor-pending-<版本>` | 只有工作流自己的 `GITHUB_TOKEN`（`contents: read`、`actions: read`），用来查该版本是否已发布 |
-| 签名主机（netcup，账户 `kirika-sign`，nologin） | 取产物、**独立重新验证**、Developer ID 重签、公证、生成并签名清单、发布 release | Developer ID 私钥与证书、App Store Connect API key、细粒度 GitHub token（只限本仓库：Actions 读、Contents 读写）、（将来）清单签名私钥。全部只在签名主机，CI 里一个都没有 |
+| 签名主机（netcup，账户 `kirika-sign`，nologin） | 取产物、**独立重新验证**、Developer ID 重签、公证、生成并签名清单、发布 release | Developer ID 私钥与证书、App Store Connect API key、细粒度 GitHub token（只限本仓库：Actions 读、Contents 读写）、清单签名私钥（Ed25519，`secrets/manifest-ed25519.key`，2026-11-21 在签名主机上生成）。全部只在签名主机，CI 里一个都没有 |
 
 CI 被攻破的最坏结果是让签名端处理某个**真实、已签名**的 Tor 版本：签名端只用自己从 dist.torproject.org 下载并验过签的字节，产物里的字节必须与之逐字节相同，否则失败；版本不得低于已发布的版本；只接受本仓库 `main` 上 `extract-tor.yml` 由 `schedule` / `workflow_dispatch` 触发、成功结束的运行所产生的产物（fork PR 的运行即使能在本仓库留下产物也被忽略）。
 
@@ -62,7 +62,7 @@ file tor/tor <sha256> <字节数> https://github.com/ShirabeNetwork/kirika-sidec
 
 - release 资产名：每个平台不同内容的文件加平台前缀（`macos-aarch64-tor`）；所有平台内容相同的（`geoip`、`geoip6`）只传一份。
 - 签名：Ed25519（RFC 8032 pure）对清单原始字节，`manifest.sig` 是 64 个原始字节：`openssl pkeyutl -sign -rawin -inkey <私钥> -in manifest -out manifest.sig`，签完用由私钥导出的公钥再验一次；设置了 `KIRIKA_MANIFEST_PUBKEY`（hex）时公钥必须与之相同。
-- **清单签名私钥放在哪里尚未决定**。没有配置私钥（`KIRIKA_MANIFEST_KEY` 未设置）时，签名端在工作目录里留下完整的**未签名草稿**（资产、清单、说明），**不创建任何 release（也不建 draft release）**；配置私钥后下一次运行（或 `signer.py publish`）签名并发布最新的草稿。没公证的草稿（`build --no-notarize`）永远不能发布。
+- **清单签名私钥在签名主机上**（2026-11-21 仓库所有者决定，全自动发布）：`/home/kirika-sign/secrets/manifest-ed25519.key`（Ed25519 PEM，以 `kirika-sign` 生成，0600，从不离开该主机）；unit 设置 `KIRIKA_MANIFEST_KEY` 与 `KIRIKA_MANIFEST_PUBKEY=babbd6195054e6b7e0a57918061bcab9b56369479917c5d8eb50061f54374c40`（Kirika 内置的公钥），签名端只用与之相符的私钥签名。没有私钥文件且未设置 `KIRIKA_MANIFEST_KEY` 时，签名端在工作目录里留下完整的**未签名草稿**（资产、清单、说明），**不创建任何 release（也不建 draft release）**；配置私钥后下一次运行（或 `signer.py publish`）签名并发布最新的草稿。没公证的草稿（`build --no-notarize`）永远不能发布。
 - 私钥也可以不放在签名主机：在别处对草稿的 `manifest` 签名（64 字节原始签名；用 minisign 兼容的 `kirika-sign sign -l` 时取 `.minisig` 第二行 base64 解码后的末 64 字节），再在签名主机上 `signer.py publish --signature <文件>`：签名先按 `KIRIKA_MANIFEST_PUBKEY` 用 openssl 验过才发布。
 
 ## 6. 发布
@@ -71,4 +71,10 @@ file tor/tor <sha256> <字节数> https://github.com/ShirabeNetwork/kirika-sidec
 
 ## 7. 许可证
 
+本仓库自己的脚本、工作流、unit 与文档：Copyright (c) 2026 ShirabeNetwork. All rights reserved.（见 `LICENSE`；不授权复用）。以下第三方内容不受此约束：
+
 tor 的 Expert Bundle 构建以 GPLv3 发布（`tor --version`：“This build of Tor is covered by the GNU General Public License”）。每个 release 附带 tor 源码发布包（dist.torproject.org 的 `tor-<版本>.tar.gz`，按同目录的 `.sha256sum` 核对，仅 TLS 认证）与各 bundle `docs/` 的许可证文本；仓库里另存 `LICENSES/`。
+
+---
+
+Copyright (c) 2026 ShirabeNetwork. All rights reserved.

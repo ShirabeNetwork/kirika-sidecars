@@ -1,3 +1,4 @@
+# Copyright (c) 2026 ShirabeNetwork. All rights reserved. See LICENSE.
 # Kirika sidecar signer: pull the extract-tor artifact, re-verify, re-sign
 # (Developer ID), notarize, write / sign the manifest, publish the release.
 # Runs as the unprivileged, nologin account kirika-sign. See docs/deploy.md.
@@ -23,10 +24,11 @@ Environment=HOME=/var/lib/kirika-sidecars-signer
 Environment=KIRIKA_SIGNER_WORKDIR=/var/lib/kirika-sidecars-signer
 Environment=KIRIKA_SIGNER_SECRETS=/home/kirika-sign/secrets
 Environment=KIRIKA_SIGNER_REPO=ShirabeNetwork/kirika-sidecars
-# Manifest signing key (Ed25519 PEM) and its expected public key (hex).
-# Unset: builds stop at an unsigned draft and nothing is published.
-#Environment=KIRIKA_MANIFEST_KEY=
-#Environment=KIRIKA_MANIFEST_PUBKEY=
+# Manifest signing key (Ed25519 PEM, generated here as kirika-sign, 0600,
+# never leaves this host) and the public key Kirika has built in (hex): the
+# signer refuses to sign with any other key.
+Environment=KIRIKA_MANIFEST_KEY=/home/kirika-sign/secrets/manifest-ed25519.key
+Environment=KIRIKA_MANIFEST_PUBKEY=babbd6195054e6b7e0a57918061bcab9b56369479917c5d8eb50061f54374c40
 #Environment=KIRIKA_MANIFEST_EXPIRES_DAYS=
 UMask=0077
 TimeoutStartSec=3h

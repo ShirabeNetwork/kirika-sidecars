@@ -8,10 +8,11 @@
 |---|---|---|
 | 账户 | `kirika-sign`（uid 1000，shell `/usr/sbin/nologin`，home `/home/kirika-sign`） | 已有 |
 | 机密目录 | `/home/kirika-sign/secrets/`（0700，属 `kirika-sign`） | 已有：`devid.key`（Developer ID 私钥，在本机生成、永不离开）、`devid.csr`、`devid.cer`（Developer ID Application，Team 745ZV5NNK8，到期 2027-12-21）、`AuthKey_<key-id>.p8`（App Store Connect API key）、`github-token`（细粒度，只限本仓库：Actions 读、Contents 读写，约 2027-11 到期） |
+| 清单签名私钥 | `/home/kirika-sign/secrets/manifest-ed25519.key`（0600）与公钥 `manifest-ed25519.pub.pem`（0644） | 2026-11-21 在本机以 `kirika-sign` 生成：`runuser -u kirika-sign -- sh -c 'umask 077; openssl genpkey -algorithm ed25519 -out …/manifest-ed25519.key; openssl pkey -in …/manifest-ed25519.key -pubout -out …/manifest-ed25519.pub.pem'`（输出不打印）；公钥 hex `babbd6195054e6b7e0a57918061bcab9b56369479917c5d8eb50061f54374c40`，Kirika 内置。私钥从不离开本机 |
 | 公证 key JSON | `/home/kirika-sign/secrets/notary-api-key.json`（0600） | 2026-11-21 新建：`rcodesign encode-app-store-connect-api-key -o … <issuer-id> <key-id> …/AuthKey_<key-id>.p8`（以 `kirika-sign`、umask 077 运行，输出不打印；issuer id / key id 记在签名主机运维者的私有文档里） |
 | rcodesign | `/usr/local/bin/rcodesign`（0755 root）；许可证 `/usr/local/share/doc/apple-codesign-0.29.0/COPYING` | apple-codesign 0.29.0 官方 release `apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz`，SHA-256 `dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002`（与 release 的 `.sha256` 和 `SHA256SUMS` 一致）；安装后的二进制 SHA-256 `dab9a7465f96aba3c81e793775510f745b91a46b6418e89f7317b5d8fc7bcea2` |
 | 签名端脚本 | `/usr/local/lib/kirika-sidecars-signer/{signer.py,tor_bundle.py}`（root 所有，0755 / 0644） | 本仓库 `signer/` |
-| systemd | `/etc/systemd/system/kirika-sidecars-signer.{service,timer}` | 本仓库 `signer/systemd/`；**timer 未 enable** |
+| systemd | `/etc/systemd/system/kirika-sidecars-signer.{service,timer}` | 本仓库 `signer/systemd/`；unit 里已写 `KIRIKA_MANIFEST_KEY` / `KIRIKA_MANIFEST_PUBKEY`；timer 在端到端验证后 enable（2026-11-21） |
 | 工作目录 | `/var/lib/kirika-sidecars-signer/`（`StateDirectory`，0700，属 `kirika-sign`） | `state.json`、`drafts/<tag>/`（资产、清单、`build.json`、`release-notes.md`、`tools.log`、`notary-log.json`）、`logs/`（失败构建的工具日志） |
 | 到期提醒（已有，不属于本流水线、不要改） | `/usr/local/lib/kirika-sign/expiry-check.py`、`kirika-sign-expiry.{service,timer}` | 每天 09:00（柏林时间）以 root 检查 `devid.cer` 与 GitHub token 的到期（60/30/14/7/3/1/0 天）并在 token 返回 401/403 时立即提醒，经 `/root/.local/bin/ops-alert` 发信（键 `kirika-sign:token:invalid` 等） |
 
@@ -46,18 +47,16 @@ systemctl daemon-reload
 
 ## 3. 启用
 
-前提：本仓库已推送（`extract-tor` 工作流存在于 `main`）、清单签名私钥已就位。
+前提：本仓库已推送（`extract-tor` 工作流存在于 `main`）、清单签名私钥已就位（§1；unit 已带 `KIRIKA_MANIFEST_KEY` 与 `KIRIKA_MANIFEST_PUBKEY`，签名端也会自动使用 `secrets/manifest-ed25519.key`）。
 
 ```sh
-systemctl edit kirika-sidecars-signer.service   # 写入：
-#   [Service]
-#   Environment=KIRIKA_MANIFEST_KEY=<私钥路径，kirika-sign 可读、0600>
-#   Environment=KIRIKA_MANIFEST_PUBKEY=<对应公钥 hex，与 Kirika 内置的信任公钥相同>
-#   ReadOnlyPaths=<私钥所在目录，若不在 /home/kirika-sign 下>
+systemctl daemon-reload
+systemctl start kirika-sidecars-signer.service        # 先手动跑一次：取最新产物 → 草稿 → 签清单 → 发布
+journalctl -u kirika-sidecars-signer.service -n 100   # 核对 "published tor-…"
 systemctl enable --now kirika-sidecars-signer.timer   # 每天 07:00（柏林时间）+ 至多 30 分钟随机延迟
 ```
 
-没有私钥时也可以 enable：每次运行只产出未签名草稿、不发布（见 `pipeline.md` §5）。私钥不放在这台主机时，只设置 `KIRIKA_MANIFEST_PUBKEY`，把外部做好的签名交给 `signer.py publish --signature <64 字节文件>`（以 `kirika-sign` 运行，`--workdir /var/lib/kirika-sidecars-signer`）。
+换钥（私钥泄露或轮换）：在本机生成新私钥（§1 的命令，换文件名），把新公钥加进 Kirika 内置的信任公钥并发布新版 Kirika，再改 unit 的两个变量；旧公钥从 Kirika 移除之前，旧私钥签的清单仍被接受。离线签名仍可用：不设 `KIRIKA_MANIFEST_KEY`、移走默认私钥文件，只设 `KIRIKA_MANIFEST_PUBKEY`，把外部做好的签名交给 `signer.py publish --signature <64 字节文件>`（以 `kirika-sign` 运行，`--workdir /var/lib/kirika-sidecars-signer`）。
 
 ## 4. 日常操作
 
@@ -93,3 +92,7 @@ rm /usr/local/bin/rcodesign && rm -r /usr/local/share/doc/apple-codesign-0.29.0
 到期提醒（已有组件，按需）：`systemctl disable --now kirika-sign-expiry.timer`，再删 `/etc/systemd/system/kirika-sign-expiry.{service,timer}`、`systemctl daemon-reload`，删 `/usr/local/lib/kirika-sign`。
 
 凭据本身：在 Apple 开发者网站吊销 Developer ID 证书（会让已签的二进制在新检查中失效，只在泄露时这样做）、在 App Store Connect 撤销 API key、在 GitHub 删除 token；最后删除 `/home/kirika-sign/secrets` 与账户。
+
+---
+
+Copyright (c) 2026 ShirabeNetwork. All rights reserved.

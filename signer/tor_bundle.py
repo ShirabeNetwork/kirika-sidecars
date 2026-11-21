@@ -1,3 +1,4 @@
+# Copyright (c) 2026 ShirabeNetwork. All rights reserved. See LICENSE.
 """Tor Expert Bundle: find a release, download it, verify Tor's OpenPGP
 signatures and pull out the files Kirika ships.
 
