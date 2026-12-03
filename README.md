@@ -1,13 +1,13 @@
 # kirika-sidecars
 
-Kirika 托管的 sidecar 二进制及其签名清单的发布仓库。现在只有 Tor（来自 Tor Expert Bundle）。
+Kirika 托管的 sidecar 二进制及其签名清单的发布仓库：Tor（来自 Tor Expert Bundle），以及出口节点向导部署到用户服务器上的 Naive Caddy（见 [`naive-caddy/`](naive-caddy/README.md)，tag `naive-caddy-v*`，不标为 latest）。
 
 *Signed, notarized redistribution of the Tor Expert Bundle binaries used by Kirika. Everything that
 produces a release lives in this repository so that anyone can audit how the published bytes were made.*
 
 ## 发布了什么
 
-每个 release（tag `tor-<Expert Bundle 版本>-<清单版本>`）包含：
+每个 Tor release（tag `tor-<Expert Bundle 版本>-<清单版本>`）包含：
 
 | 资产 | 说明 |
 |---|---|
@@ -67,4 +67,4 @@ openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in manifest -sigfile manif
 
 **本仓库自己的脚本、工作流、systemd unit 与文档：Copyright (c) 2026 ShirabeNetwork. All rights reserved.** 公开只为让人能审计发布物是怎么来的；不授权复制、修改、再分发或以其他方式复用（见 [`LICENSE`](LICENSE)）。
 
-发布的第三方二进制保留各自的许可证：tor（BSD-3-Clause，Expert Bundle 的构建以 GPLv3 发布，见 [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)，每个 release 附对应源码包）、libevent、OpenSSL、zlib、lyrebird 及其依赖，原文在 [`LICENSES/tor-expert-bundle/`](LICENSES/tor-expert-bundle/)（取自 Expert Bundle 的 `docs/`，macOS 与 Windows 的 lyrebird 依赖不同，分开存放）。`LICENSES/` 下的文本不受上面的 All rights reserved 约束。本项目与 Tor Project 无隶属关系。
+发布的第三方二进制保留各自的许可证。Naive Caddy：Caddy 与 forwardproxy 为 Apache-2.0，所有链接进二进制的 Go 模块的许可证原文随每个 release 的 `THIRD_PARTY_LICENSES.txt` 发布。Tor：tor（BSD-3-Clause，Expert Bundle 的构建以 GPLv3 发布，见 [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)，每个 release 附对应源码包）、libevent、OpenSSL、zlib、lyrebird 及其依赖，原文在 [`LICENSES/tor-expert-bundle/`](LICENSES/tor-expert-bundle/)（取自 Expert Bundle 的 `docs/`，macOS 与 Windows 的 lyrebird 依赖不同，分开存放）。`LICENSES/` 下的文本不受上面的 All rights reserved 约束。本项目与 Tor Project 无隶属关系。

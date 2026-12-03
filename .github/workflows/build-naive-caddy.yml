@@ -1,0 +1,447 @@
+# Copyright (c) 2026 ShirabeNetwork. All rights reserved. See LICENSE.
+# Pinned Naive Caddy server build (linux/amd64 + linux/arm64, static CGO_ENABLED=0)
+# for Kirika's exit-node wizard: the deployment agent downloads these release
+# assets on the user's server and verifies their SHA-256 (pinned in Kirika)
+# before running anything; nothing is compiled on the server.
+#
+# Builds Caddy with klzgrad/forwardproxy (pinned full commit SHA on branch
+# `naive`) and caddy-dns/cloudflare (pinned release tag) from the authoritative
+# lockfile `naive-caddy/versions.json`. Moved here from the private Kirika repo
+# (2026-12-03) so the release assets are publicly downloadable and the build is
+# auditable.
+#
+# Triggers ONLY on:
+# - manual workflow_dispatch (publish_release defaults to false)
+# - push to main when naive-caddy/ or this workflow changes (dry-run build)
+# - push of tags matching naive-caddy-v* (build + publish)
+# Releases are published with make_latest=false: `releases/latest` must keep
+# pointing at the newest Tor manifest release (Kirika's tor_sidecar reads it).
+name: build-naive-caddy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "naive-caddy/**"
+      - ".github/workflows/build-naive-caddy.yml"
+    tags:
+      - "naive-caddy-v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional version/tag (e.g. v2.11.9-naive.1 or naive-caddy-v2.11.9-naive.1; defaults to naive-caddy/versions.json)"
+        required: false
+        default: ""
+        type: string
+      publish_release:
+        description: "Publish binaries, SHA256SUMS.txt and licences to GitHub Releases"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-naive-caddy-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: validate lockfile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      go_version: ${{ steps.lock.outputs.go_version }}
+      xcaddy_version: ${{ steps.lock.outputs.xcaddy_version }}
+      caddy_version: ${{ steps.lock.outputs.caddy_version }}
+      forwardproxy_module: ${{ steps.lock.outputs.forwardproxy_module }}
+      forwardproxy_repo: ${{ steps.lock.outputs.forwardproxy_repo }}
+      forwardproxy_commit: ${{ steps.lock.outputs.forwardproxy_commit }}
+      caddy_dns_cloudflare_module: ${{ steps.lock.outputs.caddy_dns_cloudflare_module }}
+      caddy_dns_cloudflare_version: ${{ steps.lock.outputs.caddy_dns_cloudflare_version }}
+      release_tag: ${{ steps.lock.outputs.release_tag }}
+      gh_release_tag: ${{ steps.lock.outputs.gh_release_tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          sparse-checkout: naive-caddy
+          persist-credentials: false
+      - name: parse and enforce pinned lockfile
+        id: lock
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          with open("naive-caddy/versions.json", "r", encoding="utf-8") as fh:
+              lock = json.load(fh)
+
+          required = [
+              "go_version",
+              "xcaddy_version",
+              "caddy_version",
+              "forwardproxy_module",
+              "forwardproxy_repo",
+              "forwardproxy_commit",
+              "caddy_dns_cloudflare_module",
+              "caddy_dns_cloudflare_version",
+              "release_version",
+          ]
+          for key in required:
+              val = lock.get(key)
+              if not isinstance(val, str) or not val.strip():
+                  sys.exit(f"ERROR: missing or empty lockfile field: {key}")
+
+          disallowed = {"latest", "main", "master", "naive", "head"}
+          for key in ("go_version", "xcaddy_version", "caddy_version", "forwardproxy_commit", "caddy_dns_cloudflare_version"):
+              if lock[key].lower() in disallowed:
+                  sys.exit(f"ERROR: unpinned moving reference is forbidden for {key}: {lock[key]!r}")
+
+          if not re.fullmatch(r"\d+\.\d+\.\d+", lock["go_version"]):
+              sys.exit(f"ERROR: go_version must be exact X.Y.Z, got {lock['go_version']!r}")
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", lock["xcaddy_version"]):
+              sys.exit(f"ERROR: xcaddy_version must be exact vX.Y.Z, got {lock['xcaddy_version']!r}")
+          if not re.fullmatch(r"v2\.\d+\.\d+", lock["caddy_version"]):
+              sys.exit(f"ERROR: caddy_version must be exact v2.X.Y, got {lock['caddy_version']!r}")
+          if not re.fullmatch(r"[0-9a-f]{40}", lock["forwardproxy_commit"]):
+              sys.exit(f"ERROR: forwardproxy_commit must be a 40-char lowercase hex SHA, got {lock['forwardproxy_commit']!r}")
+          if not (
+              re.fullmatch(r"v\d+\.\d+\.\d+", lock["caddy_dns_cloudflare_version"])
+              or re.fullmatch(r"[0-9a-f]{40}", lock["caddy_dns_cloudflare_version"])
+          ):
+              sys.exit(
+                  f"ERROR: caddy_dns_cloudflare_version must be exact vX.Y.Z or 40-char SHA, got {lock['caddy_dns_cloudflare_version']!r}"
+              )
+
+          event_name = os.environ["EVENT_NAME"]
+          ref_type = os.environ["GITHUB_REF_TYPE"]
+          ref_name = os.environ["GITHUB_REF_NAME"]
+          input_tag = os.environ.get("INPUT_RELEASE_TAG", "").strip()
+
+          if event_name == "workflow_dispatch" and input_tag:
+              raw_tag = input_tag
+          elif ref_type == "tag" and ref_name.startswith("naive-caddy-v"):
+              raw_tag = ref_name
+          else:
+              raw_tag = lock["release_version"]
+
+          if not re.fullmatch(r"[A-Za-z0-9._-]+", raw_tag):
+              sys.exit(f"ERROR: invalid release_tag: {raw_tag!r}")
+
+          if raw_tag.startswith("naive-caddy-"):
+              gh_release_tag = raw_tag
+              release_tag = raw_tag[len("naive-caddy-"):]
+          else:
+              release_tag = raw_tag
+              gh_release_tag = f"naive-caddy-{raw_tag}"
+
+          if not re.fullmatch(r"v[A-Za-z0-9._-]+", release_tag):
+              sys.exit(f"ERROR: normalized release_tag must start with 'v', got {release_tag!r}")
+
+          outputs = {
+              "go_version": lock["go_version"],
+              "xcaddy_version": lock["xcaddy_version"],
+              "caddy_version": lock["caddy_version"],
+              "forwardproxy_module": lock["forwardproxy_module"],
+              "forwardproxy_repo": lock["forwardproxy_repo"],
+              "forwardproxy_commit": lock["forwardproxy_commit"],
+              "caddy_dns_cloudflare_module": lock["caddy_dns_cloudflare_module"],
+              "caddy_dns_cloudflare_version": lock["caddy_dns_cloudflare_version"],
+              "release_tag": release_tag,
+              "gh_release_tag": gh_release_tag,
+          }
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for k, v in outputs.items():
+                  out.write(f"{k}={v}\n")
+                  print(f"{k}={v}")
+          PY
+
+  build:
+    name: build linux/${{ matrix.arch }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ needs.prepare.outputs.go_version }}
+          cache: false
+      - name: install pinned xcaddy
+        env:
+          XCADDY_VERSION: ${{ needs.prepare.outputs.xcaddy_version }}
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go version
+          go install "github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}"
+          "$(go env GOPATH)/bin/xcaddy" version
+      - name: build static caddy-naive binary
+        env:
+          ARCH: ${{ matrix.arch }}
+          CADDY_VERSION: ${{ needs.prepare.outputs.caddy_version }}
+          FORWARDPROXY_MODULE: ${{ needs.prepare.outputs.forwardproxy_module }}
+          FORWARDPROXY_REPO: ${{ needs.prepare.outputs.forwardproxy_repo }}
+          FORWARDPROXY_COMMIT: ${{ needs.prepare.outputs.forwardproxy_commit }}
+          CF_DNS_MODULE: ${{ needs.prepare.outputs.caddy_dns_cloudflare_module }}
+          CF_DNS_VERSION: ${{ needs.prepare.outputs.caddy_dns_cloudflare_version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          OUT_BIN="caddy-naive-${RELEASE_TAG}-linux-${ARCH}"
+          XCADDY="$(go env GOPATH)/bin/xcaddy"
+
+          GOOS=linux GOARCH="${ARCH}" CGO_ENABLED=0 "${XCADDY}" build "${CADDY_VERSION}" \
+            --with "${FORWARDPROXY_MODULE}=${FORWARDPROXY_REPO}@${FORWARDPROXY_COMMIT}" \
+            --with "${CF_DNS_MODULE}@${CF_DNS_VERSION}" \
+            --output "dist/${OUT_BIN}"
+
+          chmod 0755 "dist/${OUT_BIN}"
+          ls -lh "dist/${OUT_BIN}"
+          file "dist/${OUT_BIN}"
+          sha256sum "dist/${OUT_BIN}"
+      - name: smoke-test linux/amd64 binary (Caddy JSON config)
+        if: matrix.arch == 'amd64'
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          BIN="./dist/caddy-naive-${RELEASE_TAG}-linux-amd64"
+
+          echo "=== version ==="
+          "${BIN}" version
+
+          echo "=== list-modules check ==="
+          MODULES="$("${BIN}" list-modules)"
+          echo "${MODULES}" | grep -q 'http.handlers.forward_proxy'
+          echo "${MODULES}" | grep -q 'dns.providers.cloudflare'
+          echo "${MODULES}" | grep -E 'http\.handlers\.forward_proxy|dns\.providers\.cloudflare'
+
+          echo "=== validate minimal Caddy JSON config (H1/H2 only, forward_proxy) ==="
+          # auth_credentials entries are base64-encoded []byte holding base64("user:pass")
+          # per klzgrad/forwardproxy Handler.AuthCredentials (`[][]byte`).
+          # "smoke:smoke-pass" -> "c21va2U6c21va2UtcGFzcw==" -> "YzIxdmEyVTZjMjF2YTJVdGNHRnpjdz09"
+          cat > /tmp/smoke-naive.json <<'EOF'
+          {
+            "admin": {
+              "disabled": true
+            },
+            "apps": {
+              "http": {
+                "servers": {
+                  "naive": {
+                    "listen": [":443"],
+                    "protocols": ["h1", "h2"],
+                    "routes": [
+                      {
+                        "handle": [
+                          {
+                            "handler": "forward_proxy",
+                            "hide_ip": true,
+                            "hide_via": true,
+                            "probe_resistance": {
+                              "domain": "smoke.invalid"
+                            },
+                            "auth_credentials": [
+                              "YzIxdmEyVTZjMjF2YTJVdGNHRnpjdz09"
+                            ]
+                          },
+                          {
+                            "handler": "file_server",
+                            "root": "/tmp"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+          EOF
+          "${BIN}" validate --config /tmp/smoke-naive.json
+          rm -f /tmp/smoke-naive.json
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: matrix.arch == 'amd64'
+        with:
+          sparse-checkout: naive-caddy
+          persist-credentials: false
+          path: src
+      - name: collect third-party licences (Go modules linked into the binary)
+        if: matrix.arch == 'amd64'
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          mkdir -p licenses
+          python3 -I src/naive-caddy/collect_licenses.py \
+            "dist/caddy-naive-${RELEASE_TAG}-linux-amd64" licenses/THIRD_PARTY_LICENSES.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: matrix.arch == 'amd64'
+        with:
+          name: caddy-naive-${{ needs.prepare.outputs.release_tag }}-linux-licenses
+          path: licenses/THIRD_PARTY_LICENSES.txt
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: caddy-naive-${{ needs.prepare.outputs.release_tag }}-linux-${{ matrix.arch }}
+          path: dist/caddy-naive-${{ needs.prepare.outputs.release_tag }}-linux-${{ matrix.arch }}
+          retention-days: 14
+
+  package:
+    name: package & checksums
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          sparse-checkout: naive-caddy
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: caddy-naive-${{ needs.prepare.outputs.release_tag }}-linux-*
+          path: dist
+          merge-multiple: true
+      - name: generate and verify SHA256SUMS.txt
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          GO_VERSION: ${{ needs.prepare.outputs.go_version }}
+          XCADDY_VERSION: ${{ needs.prepare.outputs.xcaddy_version }}
+          CADDY_VERSION: ${{ needs.prepare.outputs.caddy_version }}
+          FORWARDPROXY_COMMIT: ${{ needs.prepare.outputs.forwardproxy_commit }}
+          CF_DNS_VERSION: ${{ needs.prepare.outputs.caddy_dns_cloudflare_version }}
+        run: |
+          set -euo pipefail
+          AMD64_BIN="caddy-naive-${RELEASE_TAG}-linux-amd64"
+          ARM64_BIN="caddy-naive-${RELEASE_TAG}-linux-arm64"
+          test -f "dist/${AMD64_BIN}"
+          test -f "dist/${ARM64_BIN}"
+          test -s dist/THIRD_PARTY_LICENSES.txt
+          chmod 0755 "dist/${AMD64_BIN}" "dist/${ARM64_BIN}"
+          cp naive-caddy/versions.json dist/versions.json
+
+          (
+            cd dist
+            LC_ALL=C sha256sum "${AMD64_BIN}" "${ARM64_BIN}" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+
+          {
+            echo "### Naive Caddy Build Artifacts (\`${RELEASE_TAG}\`)"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Go: \`${GO_VERSION}\` | xcaddy: \`${XCADDY_VERSION}\` | Caddy: \`${CADDY_VERSION}\`"
+            echo "- forwardproxy (naive): \`${FORWARDPROXY_COMMIT}\`"
+            echo "- caddy-dns/cloudflare: \`${CF_DNS_VERSION}\`"
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: caddy-naive-${{ needs.prepare.outputs.release_tag }}-linux
+          path: dist/
+          retention-days: 30
+
+  publish-release:
+    name: publish GitHub Release
+    needs: [prepare, package]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) ||
+      startsWith(github.ref, 'refs/tags/naive-caddy-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: caddy-naive-${{ needs.prepare.outputs.release_tag }}-linux
+          path: dist
+      - name: verify checksums and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_RELEASE_TAG: ${{ needs.prepare.outputs.gh_release_tag }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          GO_VERSION: ${{ needs.prepare.outputs.go_version }}
+          XCADDY_VERSION: ${{ needs.prepare.outputs.xcaddy_version }}
+          CADDY_VERSION: ${{ needs.prepare.outputs.caddy_version }}
+          FORWARDPROXY_COMMIT: ${{ needs.prepare.outputs.forwardproxy_commit }}
+          CF_DNS_VERSION: ${{ needs.prepare.outputs.caddy_dns_cloudflare_version }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${GH_RELEASE_TAG}" =~ ^naive-caddy-v[A-Za-z0-9._-]+$ ]]; then
+            echo "ERROR: invalid GitHub Release tag: ${GH_RELEASE_TAG}" >&2
+            exit 1
+          fi
+
+          chmod 0755 "dist/caddy-naive-${RELEASE_TAG}-linux-amd64" "dist/caddy-naive-${RELEASE_TAG}-linux-arm64"
+          (
+            cd dist
+            sha256sum -c SHA256SUMS.txt
+          )
+
+          cat > /tmp/release-notes.md <<EOF
+          Pinned NaiveProxy Caddy server binaries built with \`CGO_ENABLED=0\`.
+
+          ## Pinned Upstream Versions
+          - Go: \`${GO_VERSION}\`
+          - \`github.com/caddyserver/xcaddy\`: \`${XCADDY_VERSION}\`
+          - \`github.com/caddyserver/caddy/v2\`: \`${CADDY_VERSION}\`
+          - \`github.com/klzgrad/forwardproxy\` (\`naive\`): \`${FORWARDPROXY_COMMIT}\`
+          - \`github.com/caddy-dns/cloudflare\`: \`${CF_DNS_VERSION}\`
+
+          Built by \`.github/workflows/build-naive-caddy.yml\` in this repository. Caddy and
+          forwardproxy are Apache-2.0; the licences of every linked Go module are in
+          \`THIRD_PARTY_LICENSES.txt\`. Not affiliated with the Caddy or NaiveProxy projects.
+
+          ## Checksums (\`SHA256SUMS.txt\`)
+          \`\`\`
+          $(cat dist/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+
+          ASSETS=(
+            "dist/caddy-naive-${RELEASE_TAG}-linux-amd64"
+            "dist/caddy-naive-${RELEASE_TAG}-linux-arm64"
+            "dist/SHA256SUMS.txt"
+            "dist/versions.json"
+            "dist/THIRD_PARTY_LICENSES.txt"
+          )
+
+          if gh release view "${GH_RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${GH_RELEASE_TAG}" "${ASSETS[@]}" --clobber
+            gh release edit "${GH_RELEASE_TAG}" \
+              --title "Naive Caddy ${RELEASE_TAG}" \
+              --notes-file /tmp/release-notes.md \
+              --latest=false
+          else
+            gh release create "${GH_RELEASE_TAG}" "${ASSETS[@]}" \
+              --target "${GITHUB_SHA}" \
+              --title "Naive Caddy ${RELEASE_TAG}" \
+              --notes-file /tmp/release-notes.md \
+              --latest=false
+          fi
+          rm -f /tmp/release-notes.md
