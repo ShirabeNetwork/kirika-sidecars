@@ -56,7 +56,7 @@ journalctl -u kirika-sidecars-signer.service -n 100   # 核对 "published tor-�
 systemctl enable --now kirika-sidecars-signer.timer   # 每天 07:00（柏林时间）+ 至多 30 分钟随机延迟
 ```
 
-换钥（私钥泄露或轮换）：在本机生成新私钥（§1 的命令，换文件名），把新公钥加进 Kirika 内置的信任公钥并发布新版 Kirika，再改 unit 的两个变量；旧公钥从 Kirika 移除之前，旧私钥签的清单仍被接受。离线签名仍可用：不设 `KIRIKA_MANIFEST_KEY`、移走默认私钥文件，只设 `KIRIKA_MANIFEST_PUBKEY`，把外部做好的签名交给 `signer.py publish --signature <64 字节文件>`（以 `kirika-sign` 运行，`--workdir /var/lib/kirika-sidecars-signer`）。
+换钥（私钥泄露或轮换）：在本机生成新私钥（§1 的命令，换文件名），把新公钥加进 Kirika 内置的信任公钥并发布新版 Kirika，再改 unit 的两个变量；旧公钥从 Kirika 移除之前，旧私钥签的清单仍被接受。离线签名仍可用：不设 `KIRIKA_MANIFEST_KEY`、移走默认私钥文件，只设 `KIRIKA_MANIFEST_PUBKEY`，把外部做好的签名交给 `signer.py publish --signature <程序清单签名> --bridges-signature <网桥清单签名>`（以 `kirika-sign` 运行，`--workdir /var/lib/kirika-sidecars-signer`）。
 
 ## 4. 日常操作
 

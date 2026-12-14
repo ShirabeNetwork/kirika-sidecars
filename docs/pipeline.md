@@ -61,13 +61,14 @@ file tor/tor <sha256> <字节数> https://github.com/ShirabeNetwork/kirika-sidec
 ```
 
 - release 资产名：每个平台不同内容的文件加平台前缀（`macos-aarch64-tor`）；所有平台内容相同的（`geoip`、`geoip6`）只传一份。
+- 每次构建从已经过 OpenPGP 验证的 macOS arm64 Expert Bundle 提取 `tor/pluggable_transports/pt_config.json` 中公开的 obfs4 默认网桥，按同一发布序号生成 `bridges/manifest`。发布前独立签名并验证，作为 `bridges-manifest` 与 `bridges-manifest.sig` 同步上传。缺失目录或版本不一致会阻止发布，旧草稿需要重建。
 - 签名：Ed25519（RFC 8032 pure）对清单原始字节，`manifest.sig` 是 64 个原始字节：`openssl pkeyutl -sign -rawin -inkey <私钥> -in manifest -out manifest.sig`，签完用由私钥导出的公钥再验一次；设置了 `KIRIKA_MANIFEST_PUBKEY`（hex）时公钥必须与之相同。
 - **清单签名私钥在签名主机上**（2026-11-21 仓库所有者决定，全自动发布）：`/home/kirika-sign/secrets/manifest-ed25519.key`（Ed25519 PEM，以 `kirika-sign` 生成，0600，从不离开该主机）；unit 设置 `KIRIKA_MANIFEST_KEY` 与 `KIRIKA_MANIFEST_PUBKEY=babbd6195054e6b7e0a57918061bcab9b56369479917c5d8eb50061f54374c40`（Kirika 内置的公钥），签名端只用与之相符的私钥签名。没有私钥文件且未设置 `KIRIKA_MANIFEST_KEY` 时，签名端在工作目录里留下完整的**未签名草稿**（资产、清单、说明），**不创建任何 release（也不建 draft release）**；配置私钥后下一次运行（或 `signer.py publish`）签名并发布最新的草稿。没公证的草稿（`build --no-notarize`）永远不能发布。
-- 私钥也可以不放在签名主机：在别处对草稿的 `manifest` 签名（64 字节原始签名；用 minisign 兼容的 `kirika-sign sign -l` 时取 `.minisig` 第二行 base64 解码后的末 64 字节），再在签名主机上 `signer.py publish --signature <文件>`：签名先按 `KIRIKA_MANIFEST_PUBKEY` 用 openssl 验过才发布。
+- 私钥也可以不放在签名主机：在别处分别对草稿的 `manifest` 和 `bridges/manifest` 签名（64 字节原始签名；用 minisign 兼容的 `kirika-sign sign -l` 时取 `.minisig` 第二行 base64 解码后的末 64 字节），再在签名主机上 `signer.py publish --signature <程序签名> --bridges-signature <网桥签名>`：签名先按 `KIRIKA_MANIFEST_PUBKEY` 用 openssl 验过才发布。
 
 ## 6. 发布
 
-`publish`：建 draft release（tag `tor-<bundle>-<清单版本>`，指向默认分支）→ 上传全部资产 → 最后上传 `manifest`、`manifest.sig` → 转为正式 release 并设为 latest → 匿名下载 `releases/download/<tag>/manifest` 与本地逐字节比对。中途失败可重跑：已上传且大小一致的资产跳过。Kirika 取最新清单用 `…/releases/latest/download/manifest`（GitHub 重定向到 `release-assets.githubusercontent.com`，`tor_sidecar` 的下载层允许 https 重定向）。
+`publish`：建 draft release（tag `tor-<bundle>-<清单版本>`，指向默认分支）→ 上传全部资产 → 最后上传 `manifest`、`manifest.sig` → 转为正式 release 并设为 latest → 匿名下载两份清单及各自的签名，与本地逐字节比对。中途失败可重跑：仅跳过大小和 SHA-256 均一致的已上传资产。Kirika 取最新清单用 `…/releases/latest/download/manifest`（GitHub 重定向到 `release-assets.githubusercontent.com`，`tor_sidecar` 的下载层允许 https 重定向）。
 
 ## 7. 许可证
 

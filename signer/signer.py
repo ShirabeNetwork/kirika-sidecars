@@ -334,6 +334,49 @@ def tor_source(tor_v: str, dest: Path) -> Path:
     raise tb.VerifyError(f"could not fetch {name}")
 
 
+def bridge_catalog(verified: tb.Verified, serial: int, work: Path) -> bytes:
+    """Only Tor Browser's public defaults from the OpenPGP-verified Expert Bundle."""
+    import ipaddress
+    if not tb.VERSION_RE.fullmatch(verified.version) or not 1 <= serial < 2**63:
+        raise tb.VerifyError("invalid bridge catalog version")
+    member = "tor/pluggable_transports/pt_config.json"
+    bundle = verified.tarballs["macos-aarch64"]
+    if tb.sha256_file(bundle) != verified.tarball_sha256["macos-aarch64"]:
+        raise tb.VerifyError("Expert Bundle changed after verification")
+    path = tb.extract(bundle, [member], work)[member]
+    if path.stat().st_size > tb.MAX_SMALL:
+        raise tb.VerifyError("oversized transport config")
+    try:
+        defaults = json.loads(path.read_bytes())["bridges"]["obfs4"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise tb.VerifyError("missing or malformed Tor Browser obfs4 defaults") from e
+    if not isinstance(defaults, list) or not 1 <= len(defaults) <= 256:
+        raise tb.VerifyError("invalid default obfs4 bridge count")
+    lines = ["kirika-tor-bridges-manifest", f"version {serial}",
+             f"upstream tor-expert-bundle {verified.version}"]
+    seen = set()
+    for entry in defaults:
+        if not isinstance(entry, str) or len(entry) > 2048:
+            raise tb.VerifyError("invalid obfs4 entry")
+        match = re.fullmatch(
+            r"obfs4 +([0-9.]+|\[[0-9A-Fa-f:]+\]):([0-9]{1,5}) +([a-fA-F0-9]{40})"
+            r" +cert=[A-Za-z0-9+/]+={0,2} +iat-mode=[012]", entry)
+        if not match:
+            raise tb.VerifyError("unexpected Tor Browser obfs4 syntax")
+        addr = ipaddress.ip_address(match[1].strip("[]"))
+        if not addr.is_global or addr.is_multicast or not 1 <= int(match[2]) <= 65535:
+            raise tb.VerifyError("invalid public obfs4 endpoint")
+        identifier = "obfs4-" + match[3].lower()
+        if identifier in seen:
+            raise tb.VerifyError("duplicate obfs4 fingerprint")
+        seen.add(identifier)
+        lines.append(f"bridge {identifier} | {entry}")
+    doc = ("\n".join(lines) + "\n").encode("ascii")
+    if len(doc) > 65536:
+        raise tb.VerifyError("oversized bridge catalog")
+    return doc
+
+
 def build(cfg: Config, st: dict, version: str, artifact_dir: Path | None,
           artifact_id: int | None, notarize_it: bool = True) -> Path:
     """Produce drafts/<tag>/ (assets, manifest, release notes). No network
@@ -372,6 +415,9 @@ def _build(cfg, st, version, artifact_dir, artifact_id, notarize_it, stamp) -> P
         raise tb.VerifyError("pending.txt names another bundle version")
 
     v = tb.fetch_verified(version, list(tb.PLATFORMS), work / "dl")
+    catalog = bridge_catalog(v, mversion, work / "transport")
+    (draft / "bridges").mkdir()
+    (draft / "bridges" / "manifest").write_bytes(catalog)
     files: list[tb.PendingFile] = []
     src: dict[tuple[str, str], Path] = {}
     for plat, wanted in tb.PLATFORMS.items():
@@ -460,6 +506,7 @@ def _build(cfg, st, version, artifact_dir, artifact_id, notarize_it, stamp) -> P
     meta = {
         "tag": tag, "manifest_version": mversion, "bundle": version, "tor": tor_v,
         "lyrebird": lyre_v, "artifact": artifact_id, "notarization": submission,
+        "bridges_sha256": hashlib.sha256(catalog).hexdigest(),
         "bundle_sha256": v.tarball_sha256, "sums_signer": v.sums_signer, "signers": v.signers,
         "tor_source": {"name": tor_src.name, "sha256": tb.sha256_file(tor_src)},
         "created": stamp, "notarized": notarize_it,
@@ -561,6 +608,25 @@ def sign_manifest(cfg: Config, draft: Path) -> str:
     return pub_hex
 
 
+def sign_release_manifests(cfg: Config, draft: Path, meta: dict) -> None:
+    """Always check both artifacts before making even a draft release."""
+    catalog = draft / "bridges"
+    expected = (f"kirika-tor-bridges-manifest\nversion {meta['manifest_version']}\n"
+                f"upstream tor-expert-bundle {meta['bundle']}\nbridge ").encode("ascii")
+    if not (catalog / "manifest").is_file() or not (catalog / "manifest").read_bytes().startswith(expected):
+        raise tb.VerifyError("missing or mismatched bridge catalog; rebuild this draft")
+    if tb.sha256_file(catalog / "manifest") != meta.get("bridges_sha256"):
+        raise tb.VerifyError("bridge catalog changed after build")
+    for folder in (draft, catalog):
+        if cfg.manifest_pub and (folder / "manifest.sig").exists():
+            verify_manifest_sig(cfg, folder, cfg.manifest_pub)
+        else:
+            sign_manifest(cfg, folder)
+    for suffix in ("", ".sig"):
+        (draft / "assets" / ("bridges-manifest" + suffix)).write_bytes(
+            (catalog / ("manifest" + suffix)).read_bytes())
+
+
 def publish(cfg: Config, st: dict, draft: Path) -> str:
     meta = json.loads((draft / "build.json").read_text())
     if not meta.get("notarized"):
@@ -569,11 +635,7 @@ def publish(cfg: Config, st: dict, draft: Path) -> str:
         raise tb.VerifyError("draft lacks a platform")
     if meta["manifest_version"] <= int(st.get("last_manifest_version") or 0):
         raise tb.VerifyError("draft manifest version is not above the last published one")
-    if not (draft / "manifest.sig").exists():
-        pub = sign_manifest(cfg, draft)
-        tb.log(f"manifest signed (Ed25519 public key {pub})")
-    elif cfg.manifest_pub:
-        verify_manifest_sig(cfg, draft, cfg.manifest_pub)
+    sign_release_manifests(cfg, draft, meta)
     gh = GitHub(cfg)
     tag = meta["tag"]
     rel = next((r for r in gh.get(f"/repos/{gh.repo}/releases?per_page=100") or []
@@ -592,7 +654,8 @@ def publish(cfg: Config, st: dict, draft: Path) -> str:
     for p in order:
         old = have.get(p.name)
         if old and old.get("state") == "uploaded" and old.get("size") == p.stat().st_size:
-            continue
+            if old.get("digest") == "sha256:" + tb.sha256_file(p):
+                continue
         if old:
             gh.delete(f"/repos/{gh.repo}/releases/assets/{old['id']}")
         gh.upload_asset(rel["id"], p.name, p.read_bytes())
@@ -600,8 +663,10 @@ def publish(cfg: Config, st: dict, draft: Path) -> str:
     gh.send("PATCH", f"/repos/{gh.repo}/releases/{rel['id']}", {"draft": False, "make_latest": "true"})
     # Read back anonymously, the way Kirika will.
     url = f"https://github.com/{gh.repo}/releases/download/{tag}/manifest"
-    if tb.http_get(url, 64 * 1024) != (draft / "manifest").read_bytes():
-        raise tb.VerifyError("published manifest differs from the draft")
+    for asset in (draft / "manifest", draft / "manifest.sig",
+                  draft / "assets" / "bridges-manifest", draft / "assets" / "bridges-manifest.sig"):
+        if tb.http_get(url.rsplit("/", 1)[0] + "/" + asset.name, 64 * 1024) != asset.read_bytes():
+            raise tb.VerifyError(f"published {asset.name} differs from the draft")
     st["last_manifest_version"] = meta["manifest_version"]
     st["last_bundle"] = meta["bundle"]
     st.setdefault("published", []).append(tag)
@@ -670,7 +735,7 @@ def cmd_run(cfg: Config) -> int:
     drafts = unpublished_drafts(cfg)
     if drafts:
         d = drafts[-1]
-        if cfg.manifest_key is None and not (d / "manifest.sig").exists():
+        if cfg.manifest_key is None and not all((p / "manifest.sig").exists() for p in (d, d / "bridges")):
             tb.log(f"draft {d.name} is ready but no manifest key is configured "
                    "(KIRIKA_MANIFEST_KEY); not publishing")
         else:
@@ -692,23 +757,23 @@ def cmd_publish(cfg: Config, a) -> int:
     if not drafts:
         tb.log("no draft")
         return 0
+    if bool(a.signature) != bool(a.bridges_signature):
+        raise tb.VerifyError("provide both --signature and --bridges-signature")
     if a.signature:
-        # A signature made elsewhere (offline key): 64 raw bytes, checked
-        # against KIRIKA_MANIFEST_PUBKEY before it is used.
         if not cfg.manifest_pub:
             raise tb.VerifyError("--signature needs KIRIKA_MANIFEST_PUBKEY")
-        data = Path(a.signature).read_bytes()
-        if len(data) != 64:
-            raise tb.VerifyError("signature file must be exactly 64 raw bytes")
-        (drafts[0] / "manifest.sig").write_bytes(data)
-        try:
-            verify_manifest_sig(cfg, drafts[0], cfg.manifest_pub)
-        except tb.VerifyError:
-            (drafts[0] / "manifest.sig").unlink()
-            raise
-        tb.log("external manifest signature verified")
+        for folder, source in ((drafts[0], a.signature), (drafts[0] / "bridges", a.bridges_signature)):
+            data = Path(source).read_bytes()
+            if len(data) != 64:
+                raise tb.VerifyError("signature file must be exactly 64 raw bytes")
+            with tempfile.TemporaryDirectory(dir=cfg.work) as td:
+                (Path(td) / "manifest").write_bytes((folder / "manifest").read_bytes())
+                (Path(td) / "manifest.sig").write_bytes(data)
+                verify_manifest_sig(cfg, Path(td), cfg.manifest_pub)
+            (folder / "manifest.sig").write_bytes(data)
     if a.sign_only:
-        tb.log(f"manifest signed; public key {sign_manifest(cfg, drafts[0])}")
+        sign_release_manifests(cfg, drafts[0], json.loads((drafts[0] / "build.json").read_text()))
+        tb.log("both manifest signatures verified")
         return 0
     publish(cfg, st, drafts[0])
     return 0
@@ -737,6 +802,7 @@ def main() -> int:
     p.add_argument("--tag")
     p.add_argument("--manifest-key")
     p.add_argument("--sign-only", action="store_true")
+    p.add_argument("--bridges-signature", help="raw Ed25519 signature for bridges/manifest")
     p.add_argument("--signature", help="64-byte raw Ed25519 signature made elsewhere")
     sub.add_parser("status")
     a = ap.parse_args()

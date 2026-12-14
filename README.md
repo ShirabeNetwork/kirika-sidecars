@@ -12,6 +12,7 @@ produces a release lives in this repository so that anyone can audit how the pub
 | 资产 | 说明 |
 |---|---|
 | `manifest`、`manifest.sig` | Kirika sidecar 清单与它的 Ed25519 签名（64 字节原始签名）。格式见下文 |
+| `bridges-manifest`、`bridges-manifest.sig` | 从已验证的 Tor Expert Bundle 提取的公开 obfs4 默认网桥与独立的 Ed25519 签名。自清单版本 `1796796093` 起提供 |
 | `macos-aarch64-tor`、`macos-aarch64-libevent-2.1.7.dylib`、`macos-aarch64-lyrebird`（及 `macos-x86_64-*`） | Expert Bundle 里的同名文件，用 Developer ID Application（Team `745ZV5NNK8`）重签：hardened runtime、无 entitlement；已公证 |
 | `tor.exe`、`lyrebird.exe` | Windows x86_64，与 Expert Bundle **逐字节相同**（没有 Authenticode 重签） |
 | `geoip`、`geoip6` | Expert Bundle 的 `data/geoip*`，未改动 |
