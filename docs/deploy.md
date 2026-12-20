@@ -45,6 +45,24 @@ systemctl daemon-reload
 
 签名主机不需要 Kirika 私有仓库的访问权，只读本公开仓库。
 
+### 首次切换到 Linux 双清单
+
+1. 在维护窗口暂停 `kirika-sidecars-signer.timer`，等正在运行的 service 结束。确认 `status` 中没有要保留的未发布草稿。新构建会替换旧草稿。保留 `state.json` 和原有密钥，保证发布序号递增。
+2. 等同一版本的工作流和提取脚本进入 `main`，按上节成对更新签名主机上的 `signer.py` 与 `tor_bundle.py`。无需安装 Linux 运行库、执行下载的 ELF、修改 unit 或更换 Ed25519 密钥。旧三平台产物和缺少 `manifest-v2` 的草稿必须重建。
+3. 从 `main` 手动触发一次 `extract-tor`，选择完整且不低于上次发布的版本。定时任务的 `--skip-if-done` 会跳过已有 release 或未过期产物的版本。手动触发可以为同一上游版本生成新产物。确认新的 `tor-pending-<版本>` 来自成功的运行，含五条 `bundle` 和 28 条 `file`。
+4. 确认可以正式发布后再按第 3 节启动服务并恢复定时器。发布后，旧客户端的 `manifest` 仍只有 macOS 两种架构和 Windows x86_64。`manifest-v2` 在相同格式、序号及上游版本下追加 `linux-x86_64`、`linux-aarch64`，每种架构提供带平台前缀的 `tor`、`libevent-2.1.so.7`、`libcrypto.so.3`、`libssl.so.3` 和 `lyrebird`，共用 `geoip`、`geoip6`。两个清单和 `bridges-manifest` 各有独立的 `.sig`。
+
+可在独立 Linux 机器上按 [README 的命令](../README.zh-CN.md#清单签名公钥) 用公钥验证三份清单及两个 Linux 包，再按 [发布流程](pipeline.md#6-发布) 比对下载资产。若只检查已构建草稿，用下面的命令，当前目录须为该草稿目录，公钥文件须为配置的 Ed25519 密钥对应的公钥。该检查不访问 GitHub。
+
+```sh
+set -e
+for m in manifest manifest-v2 bridges/manifest; do
+  runuser -u kirika-sign -- openssl pkeyutl -verify -pubin -rawin \
+    -inkey /home/kirika-sign/secrets/manifest-ed25519.pub.pem -in "$m" -sigfile "$m.sig"
+done
+grep -E '^(version|upstream|platform) ' manifest manifest-v2
+```
+
 ## 3. 启用
 
 前提：本仓库已推送（`extract-tor` 工作流存在于 `main`）、清单签名私钥已就位（§1；unit 已带 `KIRIKA_MANIFEST_KEY` 与 `KIRIKA_MANIFEST_PUBKEY`，签名端也会自动使用 `secrets/manifest-ed25519.key`）。
@@ -56,7 +74,9 @@ journalctl -u kirika-sidecars-signer.service -n 100   # 核对 "published tor-�
 systemctl enable --now kirika-sidecars-signer.timer   # 每天 07:00（柏林时间）+ 至多 30 分钟随机延迟
 ```
 
-换钥（私钥泄露或轮换）：在本机生成新私钥（§1 的命令，换文件名），把新公钥加进 Kirika 内置的信任公钥并发布新版 Kirika，再改 unit 的两个变量；旧公钥从 Kirika 移除之前，旧私钥签的清单仍被接受。离线签名仍可用：不设 `KIRIKA_MANIFEST_KEY`、移走默认私钥文件，只设 `KIRIKA_MANIFEST_PUBKEY`，把外部做好的签名交给 `signer.py publish --signature <程序清单签名> --bridges-signature <网桥清单签名>`（以 `kirika-sign` 运行，`--workdir /var/lib/kirika-sidecars-signer`）。
+换钥（私钥泄露或轮换）：在本机生成新私钥（§1 的命令，换文件名），把新公钥加进 Kirika 内置的信任公钥并发布新版 Kirika，再改 unit 的两个变量。旧公钥从 Kirika 移除之前，旧私钥签的清单仍被接受。
+
+离线签名时不设 `KIRIKA_MANIFEST_KEY`，移走默认私钥文件，只设 `KIRIKA_MANIFEST_PUBKEY`。以 `kirika-sign` 身份运行 `signer.py --workdir /var/lib/kirika-sidecars-signer publish --signature manifest.sig --signature-v2 manifest-v2.sig --bridges-signature bridges-manifest.sig`。三份签名必须来自同一密钥，各为 64 个原始字节。加 `--sign-only` 可只写入并验证签名。定时器的下一次运行仍可发布已签名且已公证的草稿。
 
 ## 4. 日常操作
 

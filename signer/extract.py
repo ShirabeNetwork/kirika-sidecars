@@ -54,8 +54,7 @@ def already_done(repo: str, version: str) -> str | None:
 
 def probe_versions(bundle: Path, work: Path) -> tuple[str, str]:
     """Run the Linux build's tor / lyrebird with --version (CI runner only)."""
-    members = ["tor/tor", "tor/libevent-2.1.so.7", "tor/libssl.so.3", "tor/libcrypto.so.3",
-               "tor/pluggable_transports/lyrebird"]
+    members = [w.path for w in tb.PLATFORMS[tb.PROBE_PLATFORM] if w.exec]
     got = tb.extract(bundle, members, work)
     env = {"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": str(work / "tor")}
     out = subprocess.run([str(got["tor/tor"]), "--version"], env=env, capture_output=True,
@@ -78,7 +77,7 @@ def main() -> int:
                     help="exit quietly when a release or live artifact for the version exists")
     a = ap.parse_args()
 
-    version = a.version.strip() or tb.latest_complete(probe=True)
+    version = a.version.strip() or tb.latest_complete()
     if not tb.VERSION_RE.match(version):
         raise SystemExit(f"bad version {version!r}")
     gh_out = os.environ.get("GITHUB_OUTPUT")
@@ -97,7 +96,7 @@ def main() -> int:
             output(version=version, skip="true")
             return 0
 
-    v = tb.fetch_verified(version, list(tb.PLATFORMS) + [tb.PROBE_PLATFORM], a.work / "dl")
+    v = tb.fetch_verified(version, list(tb.PLATFORMS), a.work / "dl")
     tor_v, lyre_v = probe_versions(v.tarballs[tb.PROBE_PLATFORM], a.work / "probe")
     tb.log(f"tor {tor_v}, lyrebird {lyre_v}")
 

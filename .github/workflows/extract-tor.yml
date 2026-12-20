@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Expert Bundle version (empty = newest release with macOS + Windows bundles)"
+        description: "Expert Bundle version (empty = newest complete macOS, Windows and Linux release)"
         required: false
         default: ""
   schedule:
@@ -35,6 +35,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Test extraction, manifests and signing offline
+        run: python3 -B -m unittest discover -s signer -v
 
       - name: Fetch and verify the Expert Bundle
         id: extract
