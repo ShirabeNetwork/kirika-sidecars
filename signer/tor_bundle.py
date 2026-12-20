@@ -54,6 +54,16 @@ class Wanted:
     sign_id: str | None = None  # macOS: Developer ID re-sign with this identifier
 
 
+LINUX_FILES = (
+    Wanted("tor/tor", True),
+    Wanted("tor/libevent-2.1.so.7", True),
+    Wanted("tor/libcrypto.so.3", True),
+    Wanted("tor/libssl.so.3", True),
+    Wanted("tor/pluggable_transports/lyrebird", True),
+    Wanted("data/geoip", False),
+    Wanted("data/geoip6", False),
+)
+
 PLATFORMS: dict[str, tuple[Wanted, ...]] = {
     "macos-aarch64": (
         Wanted("tor/tor", True, SIGN_ID_PREFIX + "tor"),
@@ -75,14 +85,15 @@ PLATFORMS: dict[str, tuple[Wanted, ...]] = {
         Wanted("data/geoip", False),
         Wanted("data/geoip6", False),
     ),
+    "linux-x86_64": LINUX_FILES,
+    "linux-aarch64": LINUX_FILES,
 }
 
 # Licence texts shipped next to the binaries (docs/ of the bundle).
 LICENSE_DOCS = ("tor.txt", "libevent.txt", "openssl.txt", "lyrebird.txt", "zlib.txt")
 
-# Only used by CI to read the tor / lyrebird versions (`--version`): the
-# Linux build of the same bundle release runs on the Linux runner. The
-# signer never executes downloaded code.
+# CI reuses this verified release bundle for version probes. The signer
+# never executes downloaded code.
 PROBE_PLATFORM = "linux-x86_64"
 
 
@@ -145,21 +156,20 @@ def version_key(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in v.split("."))
 
 
-def required_names(version: str, probe: bool) -> list[str]:
-    plats = list(PLATFORMS) + ([PROBE_PLATFORM] if probe else [])
+def required_names(version: str) -> list[str]:
     names = [SUMS, SUMS + ".asc"]
-    for p in plats:
+    for p in PLATFORMS:
         names += [tarball(p, version), tarball(p, version) + ".asc"]
     return names
 
 
-def complete(version: str, probe: bool) -> bool:
+def complete(version: str) -> bool:
     """Whether dist has every file we need for `version`."""
     have = set(_listing(f"{DIST}{version}/"))
-    return all(n in have for n in required_names(version, probe))
+    return all(n in have for n in required_names(version))
 
 
-def latest_complete(probe: bool) -> str:
+def latest_complete() -> str:
     """Newest stable release that has all needed bundles (some releases are
     Android/Linux-only)."""
     versions = []
@@ -168,7 +178,7 @@ def latest_complete(probe: bool) -> str:
         if h.endswith("/") and VERSION_RE.match(v):
             versions.append(v)
     for v in sorted(set(versions), key=version_key, reverse=True)[:8]:
-        if complete(v, probe):
+        if complete(v):
             return v
     raise VerifyError("no recent Tor Browser release has all needed Expert Bundles")
 

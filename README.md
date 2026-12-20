@@ -4,29 +4,36 @@
 
 Distribution repository for signed sidecar binaries and manifests managed by **Kirika**:
 
-- **Tor Expert Bundle** (signed, Apple-notarized macOS builds + byte-identical Windows builds + signed manifests, tag `tor-<bundle-version>-<manifest-version>`)
+- **Tor Expert Bundle** (Apple-notarized macOS builds, unchanged Windows and Linux builds, signed manifests, tag `tor-<bundle-version>-<manifest-version>`)
 - **Naive Caddy** prebuilt static Linux (`amd64` / `arm64`) server binaries deployed by Kirika's exit-node wizard (see [`naive-caddy/README.md`](naive-caddy/README.md), tag `naive-caddy-v*`, published with `--latest=false`)
 
 *Everything that produces a release lives in this repository so anyone can independently audit how every published byte was built and signed.*
 
 ## What Is Published (Tor Releases)
 
-Each Tor release (`tor-<Expert Bundle version>-<manifest version>`) includes:
+Tor releases built with Linux support include the following assets.
 
 | Asset | Description |
 |---|---|
-| `manifest`, `manifest.sig` | Kirika sidecar manifest and its raw 64-byte Ed25519 signature. |
+| `manifest`, `manifest.sig` | Legacy manifest for `macos-aarch64`, `macos-x86_64` and `windows-x86_64` only. |
+| `manifest-v2`, `manifest-v2.sig` | Full manifest with the same three platforms plus `linux-x86_64` and `linux-aarch64`. |
 | `bridges-manifest`, `bridges-manifest.sig` | Public default `obfs4` bridges extracted from the verified Tor Expert Bundle with an independent Ed25519 signature (since manifest version `1796796093`). |
 | `macos-aarch64-tor`, `macos-aarch64-libevent-2.1.7.dylib`, `macos-aarch64-lyrebird` (and `macos-x86_64-*`) | Exact files from the Tor Expert Bundle, re-signed with Developer ID Application (Team `745ZV5NNK8`, hardened runtime, zero entitlements) and Apple-notarized. |
 | `tor.exe`, `lyrebird.exe` | Windows `x86_64` binaries, **byte-for-byte identical** to the upstream Tor Expert Bundle (no Authenticode re-signing). |
-| `geoip`, `geoip6` | Unmodified `data/geoip` and `data/geoip6` from the Tor Expert Bundle. |
-| `licenses-tor-expert-bundle-<version>.tar.gz` | License texts from `docs/` of each platform bundle. |
+| `linux-x86_64-tor`, `linux-x86_64-libevent-2.1.so.7`, `linux-x86_64-libcrypto.so.3`, `linux-x86_64-libssl.so.3`, `linux-x86_64-lyrebird` and corresponding `linux-aarch64-*` assets | All five files per architecture are byte-identical to the OpenPGP-verified bundle. |
+| `geoip`, `geoip6` | One unmodified copy of each data file shared by all five platforms. |
+| `licenses-tor-expert-bundle-<version>.tar.gz` | License texts from each bundle under `<platform>/docs/`, including optional files such as `zlib.txt`. |
 | `tor-<tor version>.tar.gz` | Upstream Tor source tarball (the Tor Expert Bundle build is distributed under GPLv3; this is the corresponding complete source). |
 
 Only `lyrebird` (for `obfs4` and `webtunnel`) is packaged — `conjure` and `snowflake` are excluded.
 
-Latest manifest URL:
-`https://github.com/ShirabeNetwork/kirika-sidecars/releases/latest/download/manifest` (and `.sig`).
+Older clients reject unknown `platform` lines. They must keep using
+[`releases/latest/download/manifest`](https://github.com/ShirabeNetwork/kirika-sidecars/releases/latest/download/manifest).
+Linux clients use [`releases/latest/download/manifest-v2`](https://github.com/ShirabeNetwork/kirika-sidecars/releases/latest/download/manifest-v2)
+once a five-platform release is available. Both use the same `kirika-sidecar-manifest`
+format, version, optional expiry, upstream versions and identical file records for
+the three shared platforms. Append `.sig` to each URL for its own raw 64-byte
+Ed25519 signature. The same key signs both documents and the separate bridge catalog.
 
 ## How Releases Are Built
 
@@ -38,28 +45,12 @@ GitHub Actions (extract-tor.yml — holds zero signing credentials)
 Dedicated Signing Host (non-root account kirika-sign, systemd timer)
   └─ Fetches artifact → Independently re-downloads from dist.torproject.org and re-verifies OpenPGP (artifact bytes must match 100%)
      → Re-signs macOS binaries with rcodesign (Developer ID) → Submits to Apple Notary Service (must return Accepted)
-     → Generates manifest & bridges-manifest → Signs both with the host-only Ed25519 key → Publishes GitHub Release
+     → Signs manifest, manifest-v2 and bridges-manifest with the host-only Ed25519 key → Publishes GitHub Release
 ```
 
 - Pipeline architecture, Tor key pinning, manifest format, and security model: [`docs/pipeline.md`](docs/pipeline.md)
 - Signing host deployment, operations, key rotation, and revocation: [`docs/deploy.md`](docs/deploy.md)
-- Source code: [`signer/`](signer/) (`tor_bundle.py`, `extract.py`, `signer.py`, `test_bridge_catalog.py`) and systemd units in [`signer/systemd/`](signer/systemd/). Uses only the Python 3.11 standard library plus `gpg`, `openssl`, and `rcodesign`.
-
-## Independent Verification
-
-```sh
-# Windows / geoip assets are byte-identical to upstream Tor Expert Bundle:
-curl -LO https://dist.torproject.org/torbrowser/<version>/tor-expert-bundle-windows-x86_64-<version>.tar.gz{,.asc}
-gpg --auto-key-locate nodefault,wkd --locate-keys torbrowser@torproject.org
-gpg --verify tor-expert-bundle-windows-x86_64-<version>.tar.gz.asc
-tar xzf tor-expert-bundle-windows-x86_64-<version>.tar.gz && shasum -a 256 tor/tor.exe   # compare with manifest
-
-# macOS: Developer ID identity, hardened runtime, and Apple notarization
-codesign -dvvv macos-aarch64-tor          # Authority=Developer ID Application: ... (745ZV5NNK8), flags=0x10000(runtime)
-spctl --assess --type install -vv macos-aarch64-tor   # source=Notarized Developer ID
-```
-
-Re-signing replaces only the Mach-O code signature (`__LINKEDIT` signature blob); executable code segments remain untouched.
+- Source code: [`signer/`](signer/) and systemd units in [`signer/systemd/`](signer/systemd/). Uses only the Python 3.11 standard library plus `gpg`, `openssl`, and `rcodesign`. Run the offline tests with `python3 -B -m unittest discover -s signer -v`.
 
 ## Manifest Signing Public Key
 
@@ -72,10 +63,59 @@ SubjectPublicKeyInfo (Base64 DER):
 The private key was generated on the signing host (`kirika-sign` secrets directory, mode `0600`) and never leaves it. Kirika embeds this public key and accepts manifests signed only by it:
 
 ```sh
+set -e
 printf '%s' MCowBQYDK2VwAyEAurvWGVBU5rfgpXkYBhvKubVjaUeZF8XY61AGH1Q3TEA= | base64 -d > pub.der
 openssl pkey -pubin -inform DER -in pub.der -out pub.pem
-openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in manifest -sigfile manifest.sig
+base=https://github.com/ShirabeNetwork/kirika-sidecars/releases/latest/download
+for m in manifest manifest-v2 bridges-manifest; do
+  curl -fsSLO "$base/$m" -O "$base/$m.sig"
+  openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in "$m" -sigfile "$m.sig"
+done
 ```
+
+## Independent Verification
+
+In an empty directory on Linux, first verify the manifests with the public key
+above. Then run this Bash block to check both Linux bundles against the pinned
+Tor key and compare all seven files per platform with the signed manifest.
+No downloaded binary is executed.
+
+```bash
+set -euo pipefail
+v=$(awk '$1 == "upstream" {print $3}' manifest-v2)
+dist="https://dist.torproject.org/torbrowser/$v"
+export GNUPGHOME="$(mktemp -d)"
+gpg --auto-key-locate clear,nodefault,wkd --locate-keys torbrowser@torproject.org
+gpg --export EF6E286DDA85EA2A4BA7DE684E2C6E8793298290 > tor-key.gpg
+sums=sha256sums-signed-build.txt
+curl -fsSLO "$dist/$sums" -O "$dist/$sums.asc"
+gpgv --keyring "$PWD/tor-key.gpg" "$sums.asc" "$sums"
+for p in linux-x86_64 linux-aarch64; do
+  b="tor-expert-bundle-$p-$v.tar.gz"
+  curl -fsSLO "$dist/$b" -O "$dist/$b.asc"
+  gpgv --keyring "$PWD/tor-key.gpg" "$b.asc" "$b"
+  awk -v b="$b" '$2 == b' "$sums" | sha256sum -c -
+  mkdir "$p"
+  tar -xzf "$b" -C "$p" tor/tor tor/libevent-2.1.so.7 tor/libcrypto.so.3 \
+    tor/libssl.so.3 tor/pluggable_transports/lyrebird data/geoip data/geoip6
+  awk -v p="$p" '$1=="platform" {use=($2==p)} use && $1=="file" {print $3 "  " $2; n++}
+    END {if (n!=7) exit 1}' manifest-v2 | (cd "$p" && sha256sum -c -)
+done
+```
+
+```sh
+# Windows, using the same shell and pinned Tor key
+b="tor-expert-bundle-windows-x86_64-$v.tar.gz"
+curl -fsSLO "$dist/$b" -O "$dist/$b.asc"
+gpgv --keyring "$PWD/tor-key.gpg" "$b.asc" "$b"
+tar -xOzf "$b" tor/tor.exe | sha256sum   # compare with manifest
+
+# macOS: Developer ID identity, hardened runtime, and Apple notarization
+codesign -dvvv macos-aarch64-tor          # Authority=Developer ID Application: ... (745ZV5NNK8), flags=0x10000(runtime)
+spctl --assess --type install -vv macos-aarch64-tor   # source=Notarized Developer ID
+```
+
+Re-signing replaces only the Mach-O code signature (`__LINKEDIT` signature blob); executable code segments remain untouched.
 
 ## License
 
